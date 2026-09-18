@@ -41,6 +41,10 @@ const {
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
   createAgentSession,
+  // What `buildParentContext` reads: the branch's messages, with no compaction applied.
+  buildSessionContext: (entries: { type: string; message?: unknown }[]) => ({
+    messages: entries.filter((entry) => entry.type === "message").map((entry) => entry.message),
+  }),
   // The runner forwards these to the child loader's `extensionFactories`. Stubbed
   // to the shape pi returns: a factory that registers nothing.
   createMcpExtension: () => () => {},
