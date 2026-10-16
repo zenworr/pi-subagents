@@ -21,7 +21,7 @@ vi.mock("../src/worktree.js", () => ({
 
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import { addUsage } from "../src/usage.js";
-import { createWorktree, isWorktreeIsolationEnabled } from "../src/worktree.js";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled } from "../src/worktree.js";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -3139,5 +3139,178 @@ describe("AgentManager — waitForSettled (#443)", () => {
     await manager.getRecord(childId)!.promise;
     expect(manager.isSettling(parentId)).toBe(false);
     expect(manager.isSettling(childId)).toBe(false);
+  });
+});
+
+// A run the runner gave up on (`abandoned`) may still have a tool working in
+// its session and its worktree, so the manager must not treat it as finished.
+describe("AgentManager — abandoned runs", () => {
+  let manager: AgentManager;
+
+  afterEach(() => {
+    manager?.dispose();
+    vi.mocked(createWorktree).mockReset();
+  });
+
+  it("keeps the worktree of an abandoned run instead of committing and removing it", async () => {
+    vi.mocked(cleanupWorktree).mockClear();
+    vi.mocked(createWorktree).mockResolvedValueOnce({ path: "/tmp/wt-1", branch: "pi-agent-1", baseSha: "abc", workPath: "/tmp/wt-1" });
+    vi.mocked(runAgent).mockResolvedValueOnce({
+      responseText: "half",
+      session: mockSession(),
+      aborted: false,
+      steered: false,
+      abandoned: Promise.resolve(),
+    });
+    const onBeforeWorktreeCleanup = vi.fn();
+    manager = new AgentManager();
+
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", {
+      description: "d",
+      isBackground: true,
+      isolation: "worktree",
+      onBeforeWorktreeCleanup,
+    });
+    await manager.awaitStartup(id);
+    await manager.getRecord(id)!.promise;
+
+    expect(cleanupWorktree).not.toHaveBeenCalled();
+    expect(onBeforeWorktreeCleanup).not.toHaveBeenCalled();
+    expect(manager.getRecord(id)!.result).toContain("/tmp/wt-1");
+  });
+
+  it("refuses to resume a session still busy with a stopped run's tool, keeping the stopped result", async () => {
+    vi.mocked(runAgent).mockResolvedValueOnce({
+      responseText: "partial",
+      session: { dispose: vi.fn(), isStreaming: true } as any,
+      aborted: false,
+      steered: false,
+      abandoned: Promise.resolve(),
+    });
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    vi.mocked(resumeAgent).mockClear();
+
+    expect(await manager.resume(id, "again", undefined, { isBackground: true })).toBeUndefined();
+    expect(await manager.resume(id, "again")).toBeUndefined();
+
+    expect(resumeAgent).not.toHaveBeenCalled();
+    expect(record.result).toBe("partial");
+    expect(record.status).toBe("completed");
+  });
+
+  it("tears down a session that was given up on during session_start instead of keeping it for a resume", async () => {
+    const session = { dispose: vi.fn() } as any;
+    vi.mocked(runAgent).mockResolvedValueOnce({
+      responseText: "",
+      session,
+      aborted: false,
+      steered: false,
+      abandoned: Promise.resolve(),
+      unboundSession: true,
+    });
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    await manager.getRecord(id)!.promise;
+
+    expect(manager.getRecord(id)!.session).toBeUndefined();
+    await vi.waitFor(() => expect(session.dispose).toHaveBeenCalled());
+    expect(await manager.resume(id, "again")).toBeUndefined();
+  });
+
+  it("keeps an abandoned run settling until the prompt it gave up on ends (#443)", async () => {
+    let endPrompt!: () => void;
+    const abandoned = new Promise<void>((resolve) => { endPrompt = resolve; });
+    vi.mocked(runAgent).mockResolvedValueOnce({ responseText: "partial", session: mockSession(), aborted: false, steered: false, abandoned });
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    await manager.getRecord(id)!.promise;
+
+    expect(manager.isSettling(id)).toBe(true);
+    expect(await manager.waitForSettled(id, 30)).toBe(false);
+
+    endPrompt();
+    expect(await manager.waitForSettled(id, 1_000)).toBe(true);
+    expect(manager.isSettling(id)).toBe(false);
+  });
+
+  it("removes neither an abandoned run nor its parent until the prompt it gave up on ends", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "Date"] });
+    try {
+      let endPrompt!: () => void;
+      const abandoned = new Promise<void>((resolve) => { endPrompt = resolve; });
+      vi.mocked(runAgent).mockImplementation(async (_ctx, _type, prompt) => ({
+        responseText: "partial", session: mockSession(), aborted: false, steered: false,
+        ...(prompt === "child" ? { abandoned } : {}),
+      }));
+      manager = new AgentManager();
+      const parentId = manager.spawn(mockPi, mockCtx, "general-purpose", "parent", { description: "parent", isBackground: true });
+      const childId = manager.spawn(mockPi, mockCtx, "general-purpose", "child", {
+        description: "child", isBackground: true, parentAgentId: parentId, depth: 2,
+      });
+      await manager.getRecord(parentId)!.promise;
+      await manager.getRecord(childId)!.promise;
+
+      // Neither the ten-minute cleanup nor a session boundary removes them.
+      vi.advanceTimersByTime(11 * 60_000);
+      manager.clearCompleted();
+      expect(manager.getRecord(childId)).toBeDefined();
+      expect(manager.getRecord(parentId)).toBeDefined();
+      expect(manager.isSettling(parentId)).toBe(true);
+
+      endPrompt();
+      await abandoned;
+      await Promise.resolve();
+      vi.advanceTimersByTime(60_000);
+      expect(manager.getRecord(childId)).toBeUndefined();
+      expect(manager.getRecord(parentId)).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses to resume a stopped agent that is still settling", async () => {
+    let finish!: (v: any) => void;
+    const session = mockSession();
+    vi.mocked(runAgent).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    const record = manager.getRecord(id)!;
+    record.session = session;
+    const pending = record.promise;
+
+    manager.abort(id);
+    expect(record.stopping).toBe(true);
+    expect(await manager.resume(id, "again", undefined, { isBackground: true })).toBeUndefined();
+    expect(record.promise).toBe(pending);
+
+    finish({ responseText: "partial", session, aborted: false, steered: false });
+    await record.promise;
+    expect(record.stopping).toBeUndefined();
+    expect(record.status).toBe("stopped");
+  });
+
+  it("points record.promise at a foreground resume's own run", async () => {
+    resolvedRun();
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    const record = manager.getRecord(id)!;
+    await record.promise;
+    const spawnPromise = record.promise;
+    let finish!: (v: any) => void;
+    vi.mocked(resumeAgent).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+
+    const resuming = manager.resume(id, "again");
+
+    expect(record.promise).not.toBe(spawnPromise);
+    let settled = false;
+    void record.promise!.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish({ text: "second", aborted: false, steered: false });
+    await resuming;
+    expect(await record.promise).toBe("second");
   });
 });

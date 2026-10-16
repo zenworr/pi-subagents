@@ -27,6 +27,9 @@ export interface AgentRecordEntryData {
   type: AgentRecord["type"];
   description: string;
   status: AgentRecord["status"];
+  /** Carried so the status note names the right limit and the right actor. */
+  limit?: AgentRecord["limit"];
+  stoppedByCaller?: boolean;
   result?: string;
   error?: string;
   startedAt: number;
@@ -64,6 +67,8 @@ export function agentRecordEntryData(record: AgentRecord): AgentRecordEntryData 
     type: record.type,
     description: record.description,
     status: record.status,
+    limit: record.limit,
+    stoppedByCaller: record.stoppedByCaller,
     result: record.result,
     error: record.error,
     startedAt: record.startedAt,
