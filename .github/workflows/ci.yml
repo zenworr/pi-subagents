@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, pi-package]
   pull_request:
     branches: [master]
 
@@ -61,9 +61,9 @@ jobs:
   # the baseline surfaces here before it reaches users. It runs the full typecheck + suite,
   # not a hand-picked file list, so new drift can't hide in a test nobody remembered to add
   # here. Both steps pass as of the 1.1.0 baseline — a failure IS fresh breakage.
+  # Blocking here: pi installs this branch directly and runs it on the current Pi.
   compat-latest-pi:
     runs-on: ubuntu-latest
-    continue-on-error: true # current Pi is not a hard support guarantee; surface breakage without blocking
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
