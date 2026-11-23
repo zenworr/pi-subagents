@@ -82,6 +82,8 @@ https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 
 ## Install
 
+> This branch is the zenworr fork: `pi install git:github.com/zenworr/pi-subagents@pi-package`. [FORK.md](FORK.md) lists what it adds to upstream. The command below installs upstream.
+
 ```bash
 pi install npm:@tintinweb/pi-subagents
 ```

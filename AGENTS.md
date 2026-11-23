@@ -176,3 +176,10 @@ Before a release:
 ## User Override
 
 If the user's instructions conflict with any rule in this document, ask for explicit confirmation before overriding. Only then execute their instructions.
+
+## This fork
+
+This branch is a fork of `tintinweb/pi-subagents` that follows upstream `master`.
+
+- `CHANGELOG.md` is upstream's file. Do not edit it: an entry there conflicts with every upstream release. Record a change of this fork in `FORK.md`.
+- Keep the difference from upstream small. Before adding a fix, check that upstream does not have it.
