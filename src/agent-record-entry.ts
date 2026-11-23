@@ -16,7 +16,7 @@
 import { existsSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { resolveSpawnType } from "./agent-types.js";
-import type { AgentRecord, SubagentType } from "./types.js";
+import type { AgentRecord, AgentTombstone, SubagentType } from "./types.js";
 
 /** `customType` of the session entry a finished top-level agent appends. */
 export const AGENT_RECORD_ENTRY_TYPE = "subagents:record";
@@ -114,6 +114,28 @@ export function findAgentRecordEntry(ctx: ExtensionContext, id: string, matchHan
     }
   }
   return named;
+}
+
+/**
+ * The agents on the current branch whose saved conversation can still be
+ * reopened, as the tombstones an eviction would have left. After a reload or a
+ * restart the manager starts empty, and these give it back the names that are
+ * taken: a new agent must not become `explore` while `resume: "explore"` can
+ * still reach the saved one. An agent that can only be refused is left out, so
+ * that it does not hold its name.
+ */
+export function reopenableAgents(ctx: ExtensionContext): AgentTombstone[] {
+  const latest = new Map<string, AgentTombstone>();
+  for (const entry of ctx.sessionManager.getBranch()) {
+    if (entry.type !== "custom" || entry.customType !== AGENT_RECORD_ENTRY_TYPE) continue;
+    if (!isAgentRecordEntryData(entry.data)) continue;
+    const { id, type, description, handle, alias, sessionFile, startedAt, completedAt, worktreeLost: lost } = entry.data;
+    // Deleted first, so a resumed agent is ordered by its last finish.
+    latest.delete(id);
+    if (!handle || !sessionFile || lost) continue;
+    latest.set(id, { id, type, description, handle, alias, sessionFile, completedAt: completedAt ?? startedAt });
+  }
+  return [...latest.values()].filter((entry) => existsSync(entry.sessionFile));
 }
 
 /**

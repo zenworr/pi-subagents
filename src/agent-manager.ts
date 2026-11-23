@@ -1771,7 +1771,7 @@ export class AgentManager {
    */
   private tombstone(record: AgentRecord): void {
     if (!record.handle || !record.sessionFile) return;
-    this.tombstones.set(record.handle, {
+    this.restoreTombstone({
       handle: record.handle,
       alias: record.alias,
       id: record.id,
@@ -1781,6 +1781,11 @@ export class AgentManager {
       completedAt: record.completedAt ?? Date.now(),
       worktreeLost: worktreeLost(record) || undefined,
     });
+  }
+
+  /** Hold an evicted agent's names. Also called with the agents the parent session saved before a reload. */
+  restoreTombstone(entry: AgentTombstone): void {
+    this.tombstones.set(entry.handle, entry);
     // Bound the memory a long session can accumulate. Oldest first, since the
     // agent someone still wants to reach is the one they used most recently.
     while (this.tombstones.size > MAX_TOMBSTONES) {

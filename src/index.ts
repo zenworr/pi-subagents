@@ -19,7 +19,7 @@ import { Type } from "typebox";
 import { abortable, waitForRecord } from "./abortable.js";
 import { hasAgentBadge, renderAgentName } from "./agent-color.js";
 import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, reopenTarget } from "./agent-record-entry.js";
+import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, reopenableAgents, reopenTarget } from "./agent-record-entry.js";
 import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAgents, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, steerAgent } from "./agent-runner.js";
 import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.js";
 import { getCacheRetention, setCacheRetention } from "./cache-retention.js";
@@ -726,6 +726,11 @@ export default function (pi: ExtensionAPI) {
     return findAgentRecordEntry(ctx, ref, true)?.id ?? ref;
   };
 
+  /** The names of the agents the current branch saved stay taken: after a reload the manager starts without them. */
+  const reserveSavedNames = (ctx: ExtensionContext): void => {
+    for (const entry of reopenableAgents(ctx)) manager.restoreTombstone(entry);
+  };
+
   /**
    * get_subagent_result's answer from a persisted record, once the live record
    * is gone. The record lasts as long as the session file, so it states when
@@ -807,6 +812,7 @@ export default function (pi: ExtensionAPI) {
       watchHandoffKey(ctx.ui);
     }
     manager.clearCompleted(true);
+    reserveSavedNames(ctx);
     // Guard mirrors the `!scheduler.isActive()` pattern below: session_start
     // fires once per activation, but a double-bind must not leak listeners.
     if (!rpcHandle) {
@@ -1112,6 +1118,9 @@ export default function (pi: ExtensionAPI) {
     }
     return { action: "handled" };
   });
+
+  // `/tree` changes the branch, and with it the saved agents.
+  pi.on("session_tree", (_event, ctx) => reserveSavedNames(ctx));
 
   pi.on("session_before_switch", () => {
     manager.clearCompleted(true);
@@ -2007,7 +2016,12 @@ Terse command-style prompts produce shallow, generic work.
       let reopenOptions: { resumeSessionFile: string; reclaim: { id: string; handle?: string; alias?: string } } | undefined;
       if (saved !== undefined) {
         const reopen = reopenTarget(saved.type, saved.sessionFile, saved.worktreeLost);
-        if (!reopen.ok) return textResult(`Agent "${saved.id}" cannot be resumed — ${reopen.reason}.`);
+        if (!reopen.ok) {
+          // It can only ever fail now, so it must not go on holding its name.
+          const held = manager.listTombstones().find((entry) => entry.id === saved.id);
+          if (reopen.gone && held) manager.dropTombstone(held.handle);
+          return textResult(`Agent "${saved.id}" cannot be resumed — ${reopen.reason}.`);
+        }
         reopenOptions = {
           resumeSessionFile: reopen.sessionFile,
           reclaim: { id: saved.id, handle: saved.handle, alias: saved.alias },
@@ -3286,13 +3300,10 @@ Terse command-style prompts produce shallow, generic work.
 
       const record = resolveAgentRef(params.agent_id);
       if (!record) {
-        // Evicted, or lost to a reload: answer from the record the session saved.
-        // An evicted handle still resolves to its id through its tombstone. After
-        // a reload there is no tombstone, so the saved entry's handle and alias
-        // have to match on their own.
-        const tombstone = manager.resolveMention(params.agent_id);
-        const savedId = tombstone?.kind === "tombstone" ? tombstone.entry.id : params.agent_id;
-        const saved = findAgentRecordEntry(ctx, savedId, tombstone === undefined);
+        // Evicted, or lost to a reload: answer from the record the current
+        // branch saved, by its id or by its handle or alias. Not through a
+        // tombstone, which can be from another branch (`/tree`).
+        const saved = findAgentRecordEntry(ctx, params.agent_id, true);
         if (saved) {
           outbox.cancel(saved.id);
           return textResult(formatSavedAgentRecord(saved));

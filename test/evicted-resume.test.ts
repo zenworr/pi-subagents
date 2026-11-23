@@ -19,7 +19,7 @@ vi.mock("../src/agent-runner.js", async () => {
 
 import { AgentManager } from "../src/agent-manager.js";
 import { agentRecordEntryData, worktreeLost } from "../src/agent-record-entry.js";
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
+import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
 import { createWorkflowHost } from "../src/workflow/host.js";
@@ -76,7 +76,7 @@ function boot(branch: any[]) {
   const context = ctx({ sessionManager: { getSessionId: vi.fn(() => "s1"), getBranch: vi.fn(() => branch) } });
   const agent = (params: Record<string, unknown>) =>
     tools.get("Agent").execute("tc", { description: "Review the change", subagent_type: "Explore", ...params }, undefined, undefined, context);
-  return { agent, lifecycle, manager: (globalThis as any)[MANAGER_KEY] };
+  return { agent, lifecycle, context, manager: (globalThis as any)[MANAGER_KEY] };
 }
 
 /**
@@ -141,20 +141,80 @@ describe("Agent({ resume }) once the live record is gone", () => {
     expect(textOf(res)).toContain("RESUMED-RUN");
   });
 
-  it("resumes the live agent, not an older saved one, when both answer to a handle", async () => {
+  it("keeps a saved agent's handle after a reload, so a new agent cannot take it", async () => {
     const branch: any[] = [];
     const oldId = await finishedAgent(branch);
 
     settleWith("SECOND-AGENT", sessionFile);
-    const { agent } = boot(branch);
-    const liveId = (await agent({ prompt: "Review again.", run_in_background: false }) as any).details.agentId;
-    expect(liveId).not.toBe(oldId);
-    vi.mocked(resumeAgent).mockResolvedValue({ text: "LIVE-RESUME", aborted: false, steered: false });
+    const { agent, lifecycle, context, manager } = boot(branch);
+    await lifecycle.get("session_start")?.({}, context);
+    const freshId = (await agent({ prompt: "Review again.", run_in_background: false }) as any).details.agentId;
+    expect(manager.getRecord(freshId).handle).toBe("explore-2");
 
+    settleWith("RESUMED-RUN", sessionFile);
     const res = await agent({ prompt: "Continue.", resume: "explore", run_in_background: false });
 
-    expect((res as any).details.agentId).toBe(liveId);
-    expect(textOf(res)).toContain("LIVE-RESUME");
+    expect((res as any).details.agentId).toBe(oldId);
+    expect(vi.mocked(runAgent).mock.lastCall![3]).toMatchObject({ resumeSessionFile: sessionFile, agentId: oldId });
+  });
+
+  it("does not hold the handle of a saved agent whose session file is gone", async () => {
+    const branch: any[] = [];
+    await finishedAgent(branch);
+    rmSync(sessionFile);
+
+    settleWith("SECOND-AGENT", undefined);
+    const { agent, lifecycle, context, manager } = boot(branch);
+    await lifecycle.get("session_start")?.({}, context);
+    const freshId = (await agent({ prompt: "Review again.", run_in_background: false }) as any).details.agentId;
+
+    expect(manager.getRecord(freshId).handle).toBe("explore");
+  });
+
+  it("follows /tree: a name resumes the agent the current branch saved, and stays taken there", async () => {
+    const branchA: any[] = [];
+    await finishedAgent(branchA);
+    // Branch B saved another agent, under a name of its own.
+    sessionFile = join(sessionDir, "child-b.jsonl");
+    writeFileSync(sessionFile, "");
+    const branchB: any[] = [];
+    settleWith("FIRST-RUN", sessionFile);
+    const earlier = boot(branchB);
+    const idB = (await earlier.agent({ prompt: "Review the change.", name: "rev-b", run_in_background: false }) as any).details.agentId;
+    await earlier.lifecycle.get("session_shutdown")?.();
+    delete (globalThis as any)[MANAGER_KEY];
+
+    // The session starts on branch A, then /tree moves it to branch B.
+    const current = [...branchA];
+    const { agent, lifecycle, context, manager } = boot(current);
+    await lifecycle.get("session_start")?.({}, context);
+    current.splice(0, current.length, ...branchB);
+    await lifecycle.get("session_tree")?.({}, context);
+
+    settleWith("THIRD-AGENT", undefined);
+    const freshId = (await agent({ prompt: "Review again.", name: "rev-b", subagent_type: "Plan", run_in_background: false }) as any).details.agentId;
+    expect(manager.getRecord(freshId).alias).toBe("rev-b-2");
+
+    settleWith("RESUMED-RUN", sessionFile);
+    const res = await agent({ prompt: "Continue.", resume: "rev-b", run_in_background: false });
+    expect((res as any).details.agentId).toBe(idB);
+  });
+
+  it("frees the handle of an evicted agent once its resume is refused for good", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "Date"] });
+    const branch: any[] = [];
+    settleWith("FIRST-RUN", sessionFile);
+    const { agent, manager } = boot(branch);
+    const id = (await agent({ prompt: "Review the change.", run_in_background: false }) as any).details.agentId;
+    vi.advanceTimersByTime(11 * 60_000);
+    rmSync(sessionFile);
+
+    const refused = await agent({ prompt: "Continue.", resume: id, run_in_background: false });
+    expect(textOf(refused)).toContain("cannot be resumed");
+
+    settleWith("SECOND-AGENT", undefined);
+    const freshId = (await agent({ prompt: "Review again.", run_in_background: false }) as any).details.agentId;
+    expect(manager.getRecord(freshId).handle).toBe("explore");
   });
 
   it("reopens in the background and reports the same id", async () => {
