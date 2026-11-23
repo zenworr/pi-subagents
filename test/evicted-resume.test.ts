@@ -19,7 +19,7 @@ vi.mock("../src/agent-runner.js", async () => {
 
 import { AgentManager } from "../src/agent-manager.js";
 import { agentRecordEntryData, worktreeLost } from "../src/agent-record-entry.js";
-import { runAgent } from "../src/agent-runner.js";
+import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
 import type { AgentRecord } from "../src/types.js";
 import { createWorkflowHost } from "../src/workflow/host.js";
@@ -109,6 +109,52 @@ describe("Agent({ resume }) once the live record is gone", () => {
     expect(options.agentId).toBe(id);
     expect((res as any).details.agentId).toBe(id);
     expect(textOf(res)).toContain("RESUMED-RUN");
+  });
+
+  it("reopens by handle after a reload", async () => {
+    const branch: any[] = [];
+    const id = await finishedAgent(branch);
+
+    settleWith("RESUMED-RUN", sessionFile);
+    const { agent } = boot(branch);
+    const res = await agent({ prompt: "Now check the tests.", resume: "explore", run_in_background: false });
+
+    expect(vi.mocked(runAgent).mock.lastCall![3]).toMatchObject({ resumeSessionFile: sessionFile, agentId: id });
+    expect((res as any).details.agentId).toBe(id);
+    expect(textOf(res)).toContain("RESUMED-RUN");
+  });
+
+  it("reopens by handle an agent the ten-minute cleanup evicted in this activation", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "Date"] });
+    const branch: any[] = [];
+    settleWith("FIRST-RUN", sessionFile);
+    const { agent, manager } = boot(branch);
+    const id = (await agent({ prompt: "Review the change.", name: "reviewer", run_in_background: false }) as any).details.agentId;
+
+    vi.advanceTimersByTime(11 * 60_000);
+    expect(manager.getRecord(id)).toBeUndefined();
+
+    settleWith("RESUMED-RUN", sessionFile);
+    const res = await agent({ prompt: "Continue.", resume: "reviewer", run_in_background: false });
+
+    expect(vi.mocked(runAgent).mock.lastCall![3]).toMatchObject({ resumeSessionFile: sessionFile, agentId: id });
+    expect(textOf(res)).toContain("RESUMED-RUN");
+  });
+
+  it("resumes the live agent, not an older saved one, when both answer to a handle", async () => {
+    const branch: any[] = [];
+    const oldId = await finishedAgent(branch);
+
+    settleWith("SECOND-AGENT", sessionFile);
+    const { agent } = boot(branch);
+    const liveId = (await agent({ prompt: "Review again.", run_in_background: false }) as any).details.agentId;
+    expect(liveId).not.toBe(oldId);
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "LIVE-RESUME", aborted: false, steered: false });
+
+    const res = await agent({ prompt: "Continue.", resume: "explore", run_in_background: false });
+
+    expect((res as any).details.agentId).toBe(liveId);
+    expect(textOf(res)).toContain("LIVE-RESUME");
   });
 
   it("reopens in the background and reports the same id", async () => {

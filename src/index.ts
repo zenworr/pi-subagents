@@ -713,6 +713,20 @@ export default function (pi: ExtensionAPI) {
   };
 
   /**
+   * The id `resume` names. Like `agent_id` on the other tools, `resume` takes
+   * a handle as well as an id. A live record wins. For an evicted agent the
+   * session's saved record decides, not a tombstone: a tombstone can be from
+   * another branch (`/tree`), where the id leads nowhere. An unknown name
+   * comes back unchanged, for the caller's "not found".
+   */
+  const resolveResumeId = (ctx: ExtensionContext, ref: string): string => {
+    if (manager.getRecord(ref)) return ref;
+    const named = manager.resolveMention(ref);
+    if (named?.kind === "live") return named.record.id;
+    return findAgentRecordEntry(ctx, ref, true)?.id ?? ref;
+  };
+
+  /**
    * get_subagent_result's answer from a persisted record, once the live record
    * is gone. The record lasts as long as the session file, so it states when
    * the run finished: a days-old result must not read as current (#436).
@@ -1662,7 +1676,7 @@ Notes:
 - Parallel work: one message, multiple Agent calls — they run concurrently.
 - Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never fabricate or predict a pending agent's results — if the user asks before the notification arrives, say it's still running.
 - The result is not shown to the user — summarize it for them. Verify an agent's claimed code changes before reporting work done.
-- resume continues a previous agent by ID; steer_subagent messages a running one, stop_subagent ends one.${isolationCompactGuideline}`;
+- resume continues a previous agent by ID or handle, also after cleanup or reload; steer_subagent messages a running one, stop_subagent ends one.${isolationCompactGuideline}`;
 
   const fullAgentToolDescription = `Launch a new agent to handle complex, multi-step tasks autonomously. Each agent type has specific capabilities and tools available to it.
 
@@ -1686,7 +1700,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - Agents run in the background by default. When an agent runs in the background, you will be automatically notified when it completes — do NOT sleep, poll, or proactively check on its progress. Continue with other work or respond to the user instead.
 - **Foreground vs background**: Pass \`run_in_background: false\` only when your very next action depends on the agent's result and nothing else could usefully happen while it runs — e.g., a research agent whose finding gates the edit you're about to make. Otherwise let it run in the background (the default) — this includes fire-and-forget work, independent investigations, and anything where the user might hand you something else in the meantime. Wanting the result "next" is not enough on its own.
 - **Don't race**: after launching a background agent, you know nothing about its results. Never fabricate or predict them in any format — not as prose, summary, or structured output. The completion notification arrives in a later turn; it is never something you write yourself. If the user asks before it lands, say the agent is still running — give status, not a guess.
-- Use resume with an agent ID to continue a previous agent's work. A new (non-resume) Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.
+- Use resume with an agent ID or handle to continue a previous agent's work. Saved sessions reopen after cleanup or reload. A new (non-resume) Agent call starts a fresh agent with no memory of prior runs, so the prompt must be self-contained.
 - Use steer_subagent to send mid-run messages to a running background agent, and stop_subagent to end one that is stuck, working on the wrong thing, or no longer needed — its partial output comes back. Call get_subagent_result without agent_id to list every agent, for example to find their IDs again.
 - Use max_minutes to bound how long an agent may run, the way max_turns bounds its turns.
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
@@ -1818,7 +1832,7 @@ Terse command-style prompts produce shallow, generic work.
       ),
       resume: Type.Optional(
         Type.String({
-          description: "Optional agent ID to resume from. Continues from previous context. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. The resumed run gets a fresh max_turns budget. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
+          description: "Optional agent ID or handle to resume from. Continues from previous context, reopening a saved session after cleanup or reload. Resumes detached like any other spawn; pass run_in_background: false to block and get the result inline. The resumed run gets a fresh max_turns budget. An agent can only be resumed once its current run has finished — use steer_subagent to reach one mid-run.",
         }),
       ),
       isolated: Type.Optional(
@@ -1959,7 +1973,10 @@ Terse command-style prompts produce shallow, generic work.
 
     // ---- Execute ----
 
-    execute: async (toolCallId, callParams, signal, onUpdate, ctx) => {
+    execute: async (toolCallId, toolParams, signal, onUpdate, ctx) => {
+      const callParams = toolParams.resume === undefined
+        ? toolParams
+        : { ...toolParams, resume: resolveResumeId(ctx, toolParams.resume) };
       // Ensure we have UI context for widget rendering
       widget.setUICtx(ctx.ui as UICtx);
 

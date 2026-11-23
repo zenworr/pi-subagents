@@ -318,6 +318,28 @@ describe("Agent tool — background resume wiring", () => {
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
 
+  it("resumes a live agent by its handle", async () => {
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const ctx = makeCtx(cwd);
+    const id = await spawnSettled(tools, ctx);
+
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "second answer", aborted: false, steered: false });
+    const res = await tools.get("Agent").execute(
+      "resume-call",
+      { prompt: "keep going", description: "Keep going", subagent_type: "Explore", resume: "general-purpose", run_in_background: false },
+      undefined,
+      undefined,
+      ctx,
+    );
+
+    expect(vi.mocked(resumeAgent).mock.calls.at(-1)?.[2]).toMatchObject({ type: "general-purpose" });
+    expect(res.details).toMatchObject({ agentId: id });
+    expect(resultText(res)).toContain("second answer");
+
+    await lifecycle.get("session_shutdown")?.({}, ctx);
+  });
+
   it("passes the effective turn limit and a turn counter to a background resume (#368)", async () => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
