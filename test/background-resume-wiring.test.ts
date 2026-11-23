@@ -291,6 +291,33 @@ describe("Agent tool — background resume wiring", () => {
   // #368 — the turn limit a spawn enforces must reach a resume too. Neither
   // resume branch handed the effective max_turns or a turn counter to the
   // runner, so a resumed agent ran unbounded and its widget stayed at turn 1.
+  it.each(["aborted", "steered"] as const)("says when a foreground resume ended %s at its limit", async (status) => {
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const ctx = makeCtx(cwd);
+    const id = await spawnSettled(tools, ctx);
+
+    vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, options) => {
+      options.onTurnEnd?.(3);
+      options.onToolActivity?.({ type: "end", toolName: "read" });
+      return { text: "partial answer", aborted: status === "aborted", steered: status === "steered", limit: "turns" };
+    });
+    const res = await tools.get("Agent").execute(
+      "resume-call",
+      { prompt: "keep going", description: "Keep going", subagent_type: "Explore", resume: id, run_in_background: false, max_turns: 7 },
+      undefined,
+      undefined,
+      ctx,
+    );
+
+    expect(res.details).toMatchObject({ agentId: id, status, turnCount: 3, maxTurns: 7, toolUses: 1 });
+    expect(resultText(res)).toContain("partial answer");
+    expect(resultText(res)).toContain("turn limit");
+    expect(resultText(res)).toContain("unfinished");
+
+    await lifecycle.get("session_shutdown")?.({}, ctx);
+  });
+
   it("passes the effective turn limit and a turn counter to a background resume (#368)", async () => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);

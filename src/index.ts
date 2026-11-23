@@ -2315,8 +2315,10 @@ Terse command-style prompts produce shallow, generic work.
         if (record.status === "error") {
           return textResult(`Agent failed: ${record.error}${partialOutputSuffix(record)}`, buildDetails(detailBaseFor(record), record, resumeState));
         }
+        // A resumed run that hit a limit or was stopped must not read as a finished one.
+        const outcomeNote = getForegroundOutcomeNote(record);
         return textResult(
-          record.result?.trim() || "No output.",
+          `${record.result?.trim() || "No output."}${outcomeNote ? `\n\nResumed run${outcomeNote}.` : ""}`,
           buildDetails(detailBaseFor(record), record, resumeState),
         );
       }
