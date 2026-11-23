@@ -1974,9 +1974,14 @@ Terse command-style prompts produce shallow, generic work.
     // ---- Execute ----
 
     execute: async (toolCallId, toolParams, signal, onUpdate, ctx) => {
-      const callParams = toolParams.resume === undefined
-        ? toolParams
-        : { ...toolParams, resume: resolveResumeId(ctx, toolParams.resume) };
+      let callParams = toolParams;
+      if (toolParams.resume !== undefined) {
+        const resume = resolveResumeId(ctx, toolParams.resume);
+        // A resume runs the agent under its own type. The caller's
+        // `subagent_type` is a placeholder, and what its file pins
+        // (`run_in_background`, the transcript) must not apply.
+        callParams = { ...toolParams, resume, subagent_type: manager.getRecord(resume)?.type ?? toolParams.subagent_type };
+      }
       // Ensure we have UI context for widget rendering
       widget.setUICtx(ctx.ui as UICtx);
 

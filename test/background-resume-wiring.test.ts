@@ -340,6 +340,28 @@ describe("Agent tool — background resume wiring", () => {
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
 
+  it("does not apply what the caller's subagent_type pins to a live resume", async () => {
+    writeFileSync(join(agentDir, "agents", "detached.md"), "---\ndescription: Always detached\nrun_in_background: true\n---\nWork.\n");
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const ctx = makeCtx(cwd);
+    const id = await spawnSettled(tools, ctx);
+
+    vi.mocked(resumeAgent).mockResolvedValue({ text: "second answer", aborted: false, steered: false });
+    const res = await tools.get("Agent").execute(
+      "resume-call",
+      { prompt: "keep going", description: "Keep going", subagent_type: "detached", resume: id, run_in_background: false },
+      undefined,
+      undefined,
+      ctx,
+    );
+
+    expect(resultText(res)).toContain("second answer");
+    expect(resultText(res)).not.toContain("in background");
+
+    await lifecycle.get("session_shutdown")?.({}, ctx);
+  });
+
   it("passes the effective turn limit and a turn counter to a background resume (#368)", async () => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
