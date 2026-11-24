@@ -126,6 +126,16 @@ describe("ConversationViewer tool blocks", () => {
     expect(out).not.toContain("[Result]");
   });
 
+  it("folds in a result that arrives after the call was drawn", () => {
+    const messages: unknown[] = [{ role: "assistant", content: [callPart("c1", "bash", { command: "ls -la /tmp" })] }];
+    const v = new ConversationViewer(tui(), session(messages), record(), undefined, theme, vi.fn());
+    expect(v.render(120).map(stripTerminalSequences).join("\n")).not.toContain("file-a");
+
+    messages.push(resultMessage("c1", "bash", "file-a\nfile-b"));
+
+    expect(v.render(120).map(stripTerminalSequences).join("\n")).toContain("file-a");
+  });
+
   it("renders a tool pi has no renderer for through the generic fallback", () => {
     const out = rows([
       { role: "assistant", content: [callPart("c1", "mcp__demo__lookup", { query: "needle" })] },

@@ -644,6 +644,30 @@ describe("ConversationViewer", () => {
       expect(markdownConstructions).toBe(afterFirst);
     });
 
+    it("shows the reply that is still streaming, in place of the activity line", () => {
+      const activity = {
+        activeTools: new Map(), toolUses: 0, tokens: "1k", responseText: "The answer",
+        session: { getSessionStats: () => ({ tokens: { total: 1000 } }) },
+      };
+      const session = mockSession([{ role: "user", content: "do the thing" }]);
+      // pi keeps this message outside `messages` until it ends.
+      session.agent = { state: { streamingMessage: { role: "assistant", content: [
+        { type: "text", text: "The answer so far" },
+        { type: "toolCall", id: "c1", name: "bash", arguments: {} },
+      ] } } };
+      const viewer = new ConversationViewer(
+        mockTui(), session, mockRecord({ status: "running" }), activity as any, ansiTheme(), vi.fn(),
+      );
+
+      const streaming = strip(viewer.render(80).join("\n"));
+      expect(streaming).toContain("The answer so far");
+      expect(streaming).not.toContain("▍");
+      expect(streaming).not.toContain("bash");
+
+      session.agent.state.streamingMessage = undefined;
+      expect(strip(viewer.render(80).join("\n"))).toContain("▍");
+    });
+
     it("re-renders a message whose text is still streaming", () => {
       const messages = assistant("# One");
       const viewer = viewerFor(messages);

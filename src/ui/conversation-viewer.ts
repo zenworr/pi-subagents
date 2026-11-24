@@ -224,6 +224,12 @@ export class ConversationViewer implements Component, Focusable {
   /** One block per tool call id, so a redraw reuses the component's own caches. */
   private readonly toolBlocks = new Map<string, ToolBlock>();
   /**
+   * The rows of each finished message, with what they were built from. A frame
+   * then costs one comparison per message, not a wrap and a width check of
+   * every row of the transcript.
+   */
+  private blockCache = new WeakMap<object, { deps: readonly unknown[]; rows: readonly string[] }>();
+  /**
    * Whether calls render through pi's components. Probe-gated: without pi's
    * theme the viewer keeps its own plain rendering rather than throwing.
    */
@@ -532,7 +538,7 @@ export class ConversationViewer implements Component, Focusable {
     if (invocationLine) lines.push(row(invocationLine));
     lines.push(hrMid);
 
-    // Content area — rebuild every render (live data, no cache needed)
+    // Content area: live data, put together on every render from the rows kept per message
     const contentLines = this.fullscreen ? this.scrollView.render(width - 1) : this.buildContentLines(innerW);
     const viewportHeight = this.viewportHeight();
     const maxScroll = Math.max(0, contentLines.length - viewportHeight);
@@ -731,7 +737,7 @@ export class ConversationViewer implements Component, Focusable {
     this.tui.requestRender();
   }
 
-  invalidate(): void { /* no cached state to clear */ }
+  invalidate(): void { this.blockCache = new WeakMap(); }
 
   dispose(): void {
     this.closed = true;
@@ -788,9 +794,37 @@ export class ConversationViewer implements Component, Focusable {
     }
     const foldedCalls = new Set<string>();
 
+    // Only clamp what actually overflows: `truncateToWidth` takes a slow,
+    // character-by-character path for any line carrying an escape sequence, and
+    // a tool block's rows are already rendered at this width by its component.
+    const clamp = (l: string) => (visibleWidth(l) > width ? truncateToWidth(l, width) : l);
+
     const mode = this.markdownMode();
     let needsSeparator = false;
     for (const msg of messages) {
+      // What the message's rows are built from. Its text by value: a message
+      // can be changed in place.
+      const deps: unknown[] = [width, mode, needsSeparator, this.toolsExpanded];
+      const content: unknown = (msg as { content?: unknown }).content;
+      if (!Array.isArray(content)) {
+        deps.push(content, (msg as { output?: unknown }).output);
+      } else {
+        for (const c of content) {
+          if (c.type === "text") {
+            deps.push(c.text);
+          } else if (c.type === "toolCall" && msg.role === "assistant" && this.toolRendering) {
+            foldedCalls.add(c.id);
+            deps.push(results.get(c.id));
+          }
+        }
+      }
+      const cached = this.blockCache.get(msg);
+      if (cached && cached.deps.length === deps.length && cached.deps.every((dep, i) => dep === deps[i])) {
+        for (const row of cached.rows) lines.push(row);
+        needsSeparator = true;
+        continue;
+      }
+      const start = lines.length;
       if (msg.role === "user") {
         const text = typeof msg.content === "string"
           ? msg.content
@@ -856,20 +890,35 @@ export class ConversationViewer implements Component, Focusable {
       } else {
         continue;
       }
+      const rows = lines.splice(start).map(clamp);
+      this.blockCache.set(msg, { deps, rows });
+      for (const row of rows) lines.push(row);
       needsSeparator = true;
     }
 
-    // Streaming indicator for running agents
-    if (this.record.status === "running" && this.activity) {
+    // pi keeps the reply that is being written outside `messages` until it
+    // ends. Its text only: a tool call's arguments are still partial.
+    const streaming = this.session.agent?.state?.streamingMessage;
+    const reply = streaming?.role === "assistant"
+      ? streaming.content.flatMap(c => (c.type === "text" && c.text ? [c.text] : [])).join("\n").trim()
+      : "";
+    if (streaming && reply) {
+      if (needsSeparator) lines.push(th.fg("dim", "───"));
+      lines.push(th.bold("[Assistant]"));
+      for (const row of mode === "off" ? this.rawLines(reply, width, false) : this.markdownLines(streaming, reply, width, false)) {
+        lines.push(clamp(row));
+      }
+    }
+
+    // Streaming indicator for running agents. Not under a reply that streams
+    // in above: the indicator would only repeat it.
+    if (this.record.status === "running" && this.activity && !reply) {
       const act = describeActivity(this.activity.activeTools, this.activity.responseText);
       lines.push("");
       lines.push(truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
     }
 
-    // Only clamp what actually overflows: `truncateToWidth` takes a slow,
-    // character-by-character path for any line carrying an escape sequence, and
-    // a tool block's rows are already rendered at this width by its component.
-    return lines.map(l => (visibleWidth(l) > width ? truncateToWidth(l, width) : l));
+    return lines;
   }
 
   /**
