@@ -3201,6 +3201,26 @@ describe("AgentManager — abandoned runs", () => {
     expect(record.status).toBe("completed");
   });
 
+  it("refuses to resume an agent that is running with an idle session, as while it waits for its children", async () => {
+    let finish = () => {};
+    vi.mocked(runAgent).mockImplementationOnce((_ctx, _type, _prompt, options) => {
+      options.onSessionCreated?.({ dispose: vi.fn(), isStreaming: false } as any);
+      return new Promise((resolve) => {
+        finish = () => resolve({ responseText: "done", session: { dispose: vi.fn() } as any, aborted: false, steered: false });
+      });
+    });
+    manager = new AgentManager();
+    const id = manager.spawn(mockPi, mockCtx, "general-purpose", "go", { description: "d", isBackground: true });
+    const record = manager.getRecord(id)!;
+    await vi.waitFor(() => expect(record.session).toBeDefined());
+
+    expect(await manager.resume(id, "again")).toBeUndefined();
+
+    expect(resumeAgent).not.toHaveBeenCalled();
+    finish();
+    await record.promise;
+  });
+
   it("tears down a session that was given up on during session_start instead of keeping it for a resume", async () => {
     const session = { dispose: vi.fn() } as any;
     vi.mocked(runAgent).mockResolvedValueOnce({

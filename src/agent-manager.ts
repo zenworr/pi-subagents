@@ -1391,6 +1391,10 @@ export class AgentManager {
       return record;
     }
 
+    // As above. An agent that waits for its background children is running
+    // with an idle session, so `isStreaming` does not catch it.
+    if (record.status === "running" || record.status === "queued") return undefined;
+
     // Foreground resume: run inline and return the settled record.
     record.status = "running";
     record.startedAt = Date.now();
