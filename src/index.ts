@@ -16,7 +16,7 @@ import { isAbsolute, join } from "node:path";
 import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, matchesKey, type ScrollViewScrollbar, type SettingItem, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { abortable, waitForRecord } from "./abortable.js";
+import { abortable, waitForRecords } from "./abortable.js";
 import { hasAgentBadge, renderAgentName } from "./agent-color.js";
 import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
 import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, reopenableAgents, reopenTarget } from "./agent-record-entry.js";
@@ -3269,22 +3269,23 @@ Terse command-style prompts produce shallow, generic work.
     label: "Get Agent Result",
     description:
       "Check status and retrieve a background agent's full result — its completion notification carries only a preview. " +
-      "Use the agent ID returned by Agent. Omit agent_id to list every agent in this session with its ID, status and usage.",
+      "Use the agent ID returned by Agent, or a list of IDs to check several agents in one call. " +
+      "Omit agent_id to list every agent in this session with its ID, status and usage.",
     promptSnippet: "Check status and retrieve results from a background agent, or list all agents",
     parameters: Type.Object({
       agent_id: Type.Optional(
-        Type.String({
-          description: "The agent ID to check. The agent's handle also works — its `name` if you gave it one, otherwise its type (`explore`, `explore-2`). Omit to list all agents.",
+        Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })], {
+          description: "The agent ID to check, or a list of them. The agent's handle also works — its `name` if you gave it one, otherwise its type (`explore`, `explore-2`). Omit to list all agents.",
         }),
       ),
       wait: Type.Optional(
-        Type.Boolean({
-          description: "If true, wait for the agent to complete before returning. Default: false.",
+        Type.Union([Type.Boolean(), Type.Literal("all"), Type.Literal("any")], {
+          description: "Wait before returning: true or \"all\" waits until every listed agent has finished, \"any\" until one has a result not read yet, so calling again with the same list returns the next one; results read before are then reported in one line. Default: false.",
         }),
       ),
       timeout_ms: Type.Optional(
         Type.Integer({
-          description: "With wait: true, stop waiting after this many milliseconds (at most 3600000) and return the current status. The agent keeps running. Default: wait until it completes.",
+          description: "With wait, stop waiting after this many milliseconds (at most 3600000) and return the current status. The agents keep running. Default: wait until they finish.",
           minimum: 0,
           maximum: WAIT_TIMEOUT_MAX_MS,
         }),
@@ -3298,40 +3299,55 @@ Terse command-style prompts produce shallow, generic work.
     execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       if (params.agent_id === undefined) return textResult(formatAgentList());
 
-      const record = resolveAgentRef(params.agent_id);
-      if (!record) {
+      const refs = typeof params.agent_id === "string" ? [params.agent_id] : params.agent_id;
+      const resolved = refs.map((ref): { ref: string; record?: AgentRecord; saved?: AgentRecordEntryData } => {
+        const record = resolveAgentRef(ref);
+        if (record) return isTopLevelAgent(record) ? { ref, record } : { ref };
         // Evicted, or lost to a reload: answer from the record the current
         // branch saved, by its id or by its handle or alias. Not through a
         // tombstone, which can be from another branch (`/tree`).
-        const saved = findAgentRecordEntry(ctx, params.agent_id, true);
-        if (saved) {
-          outbox.cancel(saved.id);
-          return textResult(formatSavedAgentRecord(saved));
-        }
-      }
-      if (!record || !isTopLevelAgent(record)) {
-        return textResult(`Agent not found: "${params.agent_id}". It may have been cleaned up.`);
-      }
+        return { ref, saved: findAgentRecordEntry(ctx, ref, true) };
+      });
+      // An id and a handle can name the same agent.
+      const entries = [...new Map(resolved.map(e => [e.record?.id ?? e.saved?.id ?? e.ref, e])).values()];
 
-      // Wait for completion if requested. Cancellation and the timeout stop
-      // only this tool call; the background agent keeps running and remains
-      // unconsumed so its completion notification can still be delivered.
-      const timedOut = params.wait && (record.status === "running" || record.status === "queued" || record.stopping)
-        ? await waitForRecord(record, () => manager.awaitStartup(record.id), signal, params.timeout_ms, QUEUE_WAIT_POLL_MS)
+      // Wait if requested. Cancellation and the timeout stop only this tool
+      // call; the agents keep running and stay unconsumed so their completion
+      // notifications can still be delivered. `any` is met by a finished
+      // result not read yet, so a repeated call moves on to the next agent.
+      const unsettled = (r: AgentRecord) => r.status === "running" || r.status === "queued" || r.stopping === true;
+      const mode = params.wait === "any" ? "any" : "all";
+      const unreadAlready = entries.some(e => e.record && !unsettled(e.record) && !e.record.resultConsumed);
+      const timedOut = params.wait && !(mode === "any" && unreadAlready)
+        ? await waitForRecords(
+          entries.flatMap(e => e.record && unsettled(e.record) ? [{ record: e.record, startup: () => manager.awaitStartup(e.record!.id) }] : []),
+          mode, signal, params.timeout_ms, QUEUE_WAIT_POLL_MS,
+        )
         : false;
 
-      let output = formatAgentReport(record, timedOut);
-      consumeResult(record);
-
-      // Verbose: include full conversation
-      if (params.verbose && record.session) {
-        const conversation = getAgentConversation(record.session);
-        if (conversation) {
-          output += `\n\n--- Agent Conversation ---\n${conversation}`;
+      const reports = entries.map(({ ref, record, saved }) => {
+        if (saved) {
+          outbox.cancel(saved.id);
+          return formatSavedAgentRecord(saved);
         }
-      }
+        if (!record) return `Agent not found: "${ref}". It may have been cleaned up.`;
+        // A repeated `any` call would otherwise hand back every earlier result again.
+        if (params.wait === "any" && record.resultConsumed) return `Agent: ${record.id} (${record.description}) — result already read.`;
 
-      return textResult(output);
+        let output = formatAgentReport(record, timedOut);
+        consumeResult(record);
+
+        // Verbose: include full conversation
+        if (params.verbose && record.session) {
+          const conversation = getAgentConversation(record.session);
+          if (conversation) {
+            output += `\n\n--- Agent Conversation ---\n${conversation}`;
+          }
+        }
+        return output;
+      });
+
+      return textResult(reports.join("\n\n---\n\n"));
     },
   }));
 

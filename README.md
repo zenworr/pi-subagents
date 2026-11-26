@@ -597,16 +597,18 @@ A failed `agent()` call returns `null`. The completion notification lists every 
 
 ### `get_subagent_result`
 
-Check status and retrieve results from a background agent, or list every agent.
+Check status and retrieve results from one or more background agents, or list every agent.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `agent_id` | string | no | Agent ID or handle to check. Omit it to list every top-level agent: ID, handle and name, type, status, description, duration, tool uses, tokens, and whether a finished result is still unread |
-| `wait` | boolean | no | Wait for completion |
-| `timeout_ms` | integer | no | With `wait: true`, stop waiting after this many milliseconds (at most 3,600,000) and return the current status. Default: wait until the agent finishes |
+| `agent_id` | string or string[] | no | Agent ID or handle to check, or a list of them. Omit it to list every top-level agent: ID, handle and name, type, status, description, duration, tool uses, tokens, and whether a finished result is still unread |
+| `wait` | boolean, `"all"` or `"any"` | no | Wait before returning. `true` or `"all"` waits until every listed agent has finished; `"any"` waits until one has a result not read yet, so a repeated call with the same list returns the next one |
+| `timeout_ms` | integer | no | With `wait`, stop waiting after this many milliseconds (at most 3,600,000) and return the current status. Default: wait until the agents finish |
 | `verbose` | boolean | no | Include full conversation log |
 
-Cancelling a `wait: true` call (for example, with `Esc`) stops only the wait, and so does `timeout_ms`. The background agent keeps running, and its completion notification still arrives normally.
+Cancelling a waiting call (for example, with `Esc`) stops only the wait, and so does `timeout_ms`. The background agents keep running, and their completion notifications still arrive normally.
+
+With a list, the answer has one report per agent, in the order of the list. Only the results of finished agents are marked read. An agent that is still running when the call returns keeps its completion notification. With `wait: "any"`, a result that was already read gets a one-line report instead of the full text. A saved record (see below) never ends an `"any"` wait.
 
 The list covers records still in memory: running and queued agents, and finished ones for 10 minutes after they finish. Nested children appear only in their parent's own list.
 

@@ -7,7 +7,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { abortable, waitForRecord } from "./abortable.js";
+import { abortable, waitForRecords } from "./abortable.js";
 import {
   buildAgentRegistry,
   formatAgentTypeList,
@@ -424,12 +424,14 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
   const resultTool = defineTool({
     name: NESTED_TOOL_NAMES[1],
     label: "Get Nested Agent Result",
-    description: "Check or wait for a background nested agent owned by this parent. Omit agent_id to list them all.",
+    description: "Check or wait for background nested agents owned by this parent: one agent_id or a list of them. Omit agent_id to list them all.",
     parameters: Type.Object({
-      agent_id: Type.Optional(Type.String()),
-      wait: Type.Optional(Type.Boolean()),
+      agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })])),
+      wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("all"), Type.Literal("any")], {
+        description: "true or \"all\" waits until every listed agent has finished, \"any\" until one has a result not read yet, so calling again with the same list returns the next one; results read before are then reported in one line.",
+      })),
       timeout_ms: Type.Optional(Type.Integer({
-        description: "With wait: true, stop waiting after this many milliseconds (at most 3600000). The agent keeps running.",
+        description: "With wait, stop waiting after this many milliseconds (at most 3600000). The agents keep running.",
         minimum: 0,
         maximum: 3_600_000,
       })),
@@ -441,17 +443,32 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           ? "No nested agents."
           : owned.map(r => `- ${r.id} · ${r.type} · ${r.status} · ${r.description}`).join("\n"));
       }
-      const record = context.manager.getRecord(params.agent_id);
-      if (!ownsRecord(record, context.parentAgentId)) {
-        return textResult(`Nested agent not found or not owned by this parent: "${params.agent_id}".`, true);
+      const refs = typeof params.agent_id === "string" ? [params.agent_id] : [...new Set(params.agent_id)];
+      const entries = refs.map(ref => {
+        const record = context.manager.getRecord(ref);
+        return { ref, record: ownsRecord(record, context.parentAgentId) ? record : undefined };
+      });
+      // Wait if requested. Cancellation (e.g. the parent's tool call is
+      // aborted) and the timeout stop only this wait; the nested children keep
+      // running and stay unconsumed. `any` is met by a finished result not
+      // read yet, so a repeated call moves on to the next child.
+      const unsettled = (r: AgentRecord) => r.status === "queued" || r.status === "running" || r.stopping === true;
+      const mode = params.wait === "any" ? "any" : "all";
+      if (params.wait && !(mode === "any" && entries.some(e => e.record && !unsettled(e.record) && !e.record.resultConsumed))) {
+        await waitForRecords(
+          entries.flatMap(({ record }) => record && unsettled(record) ? [{ record, startup: () => context.manager.awaitStartup(record.id) }] : []),
+          mode, signal, params.timeout_ms, 250,
+        );
       }
-      // Wait for completion if requested. Cancellation (e.g. the parent's tool
-      // call is aborted) and the timeout stop only this wait; the nested child
-      // keeps running and stays unconsumed.
-      if (params.wait && (record.status === "queued" || record.status === "running" || record.stopping)) {
-        await waitForRecord(record, () => context.manager.awaitStartup(record.id), signal, params.timeout_ms, 250);
-      }
-      return textResult(readRecord(record, "fetched", context), record.status === "error");
+      const reports = entries.map(({ ref, record }) => {
+        if (!record) return `Nested agent not found or not owned by this parent: "${ref}".`;
+        // A repeated `any` call would otherwise hand back every earlier result again.
+        if (params.wait === "any" && record.resultConsumed) return `Agent ${record.id} (${record.description}): result already read.`;
+        const text = readRecord(record, "fetched", context);
+        return entries.length === 1 ? text : `Agent ${record.id} (${record.description}):\n${text}`;
+      });
+      const failed = entries.every(({ record }) => !record || record.status === "error");
+      return textResult(reports.join("\n\n---\n\n"), failed);
     },
   });
 

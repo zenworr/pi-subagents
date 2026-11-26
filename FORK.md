@@ -14,6 +14,7 @@ The npm package `@tintinweb/pi-subagents` is upstream, not this fork.
 
 - **`stop_subagent`.** The model stops a running or queued agent that it started and gets the partial output back as a read result. Nested agents get an ownership-scoped copy. The status note says that the caller stopped the agent, not the user.
 - **`get_subagent_result` without `agent_id` lists every agent.** Each line has the id, handle, type, status, description, duration, tool uses and tokens, and says if a finished result is unread.
+- **`get_subagent_result` takes a list of agents.** `agent_id` accepts a list of ids or handles. `wait: "all"` (or `true`) waits until every listed agent has finished, and `wait: "any"` waits until one has a result not read yet.
 - **`get_subagent_result` takes `timeout_ms`** (upstream [#229](https://github.com/tintinweb/pi-subagents/issues/229)). With `wait: true`, the wait ends after that time. The agent keeps running.
 - **`Agent` takes `max_minutes`.** At the limit the agent is told to wrap up. One minute later the run is aborted with its partial output. Results name the limit that fired: `turn limit` or `time limit`. The limit also ends an agent's wait for its background children. `subagents:rpc:spawn` accepts it as `maxMinutes`.
 - **`resume` takes a handle as well as an id.** A live agent wins. An evicted agent is found through the saved record on the current branch of the session.

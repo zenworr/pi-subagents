@@ -437,6 +437,67 @@ describe("child-safe nested Agent tools", () => {
     expect(record.resultConsumed).toBe(true);
   });
 
+  it("waits for the first of several owned children with wait: \"any\"", async () => {
+    const [, getResult] = tools();
+    let settleFast: (() => void) | undefined;
+    const fast: Record<string, unknown> = { id: "fast", status: "running", parentAgentId: "parent-1" };
+    fast.promise = new Promise<void>(resolve => { settleFast = resolve; }).then(() => {
+      fast.status = "completed";
+      fast.result = "FAST_DONE";
+    });
+    const slow = { id: "slow", status: "running", parentAgentId: "parent-1", promise: new Promise<void>(() => {}) };
+    records.set("fast", fast);
+    records.set("slow", slow);
+    records.set("foreign", { id: "foreign", status: "completed", result: "SECRET", parentAgentId: "other" });
+
+    const call = execute(getResult, { agent_id: ["slow", "fast", "foreign"], wait: "any" });
+    settleFast?.();
+    const text = (await call).content[0].text;
+
+    expect(text).toContain("Agent fast (");
+    expect(text).toContain("FAST_DONE");
+    expect(text).toContain('not owned by this parent: "foreign"');
+    expect(text).not.toContain("SECRET");
+    expect(slow.status).toBe("running");
+  });
+
+  it("does not wait with wait: \"any\" for an unread finished child, and flags an error only when every listed child failed", async () => {
+    const [, getResult] = tools();
+    records.set("done", { id: "done", status: "completed", result: "DONE_TEXT", description: "d", parentAgentId: "parent-1" });
+    records.set("broken", { id: "broken", status: "error", error: "boom", description: "b", parentAgentId: "parent-1" });
+    records.set("hung", { id: "hung", status: "running", description: "h", parentAgentId: "parent-1", promise: new Promise<void>(() => {}) });
+
+    const mixed = await execute(getResult, { agent_id: ["hung", "done", "broken"], wait: "any" });
+    expect(mixed.content[0].text).toContain("DONE_TEXT");
+    expect(mixed.content[0].text).toContain("Agent broken (b):");
+    expect(mixed.isError).toBe(false);
+
+    const failed = await execute(getResult, { agent_id: ["broken", "missing"] });
+    expect(failed.isError).toBe(true);
+  });
+
+  it("waits with wait: \"any\" past a child whose result was already read, and reports it in one line", async () => {
+    const [, getResult] = tools();
+    records.set("read", { id: "read", status: "completed", result: "OLD_TEXT", description: "r", parentAgentId: "parent-1", resultConsumed: true });
+    let settle: (() => void) | undefined;
+    const next: Record<string, unknown> = { id: "next", status: "running", description: "n", parentAgentId: "parent-1" };
+    next.promise = new Promise<void>(resolve => { settle = resolve; }).then(() => {
+      next.status = "completed";
+      next.result = "NEW_TEXT";
+    });
+    records.set("next", next);
+
+    const call = execute(getResult, { agent_id: ["read", "next"], wait: "any" });
+    await new Promise(r => setTimeout(r, 0));
+    settle?.();
+    const text = (await call).content[0].text;
+
+    expect(text).toContain("NEW_TEXT");
+    expect(text).toContain("Agent read (r): result already read.");
+    expect(text).not.toContain("OLD_TEXT");
+    expect((await execute(getResult, { agent_id: "read" })).content[0].text).toContain("OLD_TEXT");
+  });
+
   it("aborts a nested result wait without aborting the owned child", async () => {
     const [, getResult] = tools();
     let settleChild: (() => void) | undefined;

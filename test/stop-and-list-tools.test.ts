@@ -225,6 +225,142 @@ describe("get_subagent_result", () => {
     expect(list).toContain("running");
   });
 
+  /** Background runs that each finish when the test calls the returned function with their output. */
+  function controlledRuns(): Array<(text: string) => void> {
+    const finish: Array<(text: string) => void> = [];
+    vi.mocked(runAgent).mockImplementation(() => new Promise((resolve) => {
+      finish.push((text) => resolve({ responseText: text, session: { dispose: vi.fn() } as any, aborted: false, steered: false }));
+    }) as any);
+    return finish;
+  }
+
+  it("waits for every listed agent with wait: true and returns each result", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const first = await spawnBackground(tools, "first");
+    const second = await spawnBackground(tools, "second");
+
+    let returned = false;
+    const call = tools.get("get_subagent_result")
+      .execute("tc2", { agent_id: [first, "second"], wait: true }, undefined, undefined, ctx())
+      .then((r: any) => { returned = true; return textOf(r); });
+    finish[0]("FIRST_DONE");
+    await new Promise(r => setTimeout(r, 20));
+    expect(returned).toBe(false);
+    finish[1]("SECOND_DONE");
+    const out = await call;
+
+    expect(out).toContain(`Agent: ${first}`);
+    expect(out).toContain("FIRST_DONE");
+    expect(out).toContain(`Agent: ${second}`);
+    expect(out).toContain("SECOND_DONE");
+  });
+
+  it("returns at the first finished agent with wait: \"any\" and leaves the others unread", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const first = await spawnBackground(tools, "first");
+    const second = await spawnBackground(tools, "second");
+    const getResult = tools.get("get_subagent_result");
+
+    const call = getResult.execute("tc2", { agent_id: [first, second], wait: "any" }, undefined, undefined, ctx());
+    finish[1]("SECOND_DONE");
+    const out = textOf(await call);
+
+    expect(out).toContain("SECOND_DONE");
+    expect(out).toContain("Agent is still running.");
+    expect(out).not.toContain("timed out");
+
+    finish[0]("FIRST_DONE");
+    await new Promise(r => setTimeout(r, 0));
+    const list = textOf(await getResult.execute("tc3", {}, undefined, undefined, ctx()));
+    expect(list.split("\n").find(l => l.includes(first))).toContain("result not read yet");
+    expect(list.split("\n").find(l => l.includes(second))).not.toContain("result not read yet");
+  });
+
+  it("does not wait with wait: \"any\" for an unread finished result, and waits for the next one once it is read", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const first = await spawnBackground(tools, "first");
+    const second = await spawnBackground(tools, "second");
+    const getResult = tools.get("get_subagent_result");
+    finish[0]("FIRST_DONE");
+    await new Promise(r => setTimeout(r, 0));
+
+    const out = textOf(await getResult.execute("tc2", { agent_id: [first, second, "nobody"], wait: "any" }, undefined, undefined, ctx()));
+    expect(out).toContain("FIRST_DONE");
+    expect(out).toContain("Agent is still running.");
+    expect(out).toContain('Agent not found: "nobody"');
+
+    let returned = false;
+    const again = getResult.execute("tc3", { agent_id: [first, second], wait: "any" }, undefined, undefined, ctx())
+      .then((r: any) => { returned = true; return textOf(r); });
+    await new Promise(r => setTimeout(r, 20));
+    expect(returned).toBe(false);
+    finish[1]("SECOND_DONE");
+    const later = await again;
+    expect(later).toContain("SECOND_DONE");
+    expect(later).not.toContain("FIRST_DONE");
+    expect(later).toContain(`Agent: ${first} (audit the auth path) — result already read.`);
+  });
+
+  it("reports an agent named twice in the list once", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const id = await spawnBackground(tools, "auth-audit");
+    finish[0]("ONLY_ONCE");
+
+    const out = textOf(await tools.get("get_subagent_result").execute(
+      "tc2", { agent_id: [id, "auth-audit"], wait: true }, undefined, undefined, ctx(),
+    ));
+
+    expect(out.split("ONLY_ONCE")).toHaveLength(2);
+  });
+
+  it("cancels a list wait without consuming the agents, which still notify", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const first = await spawnBackground(tools, "first");
+    const second = await spawnBackground(tools, "second");
+    const controller = new AbortController();
+
+    const call = tools.get("get_subagent_result")
+      .execute("tc2", { agent_id: [first, second], wait: "all" }, controller.signal, undefined, ctx())
+      .then(() => "resolved", (e: unknown) => (e instanceof Error ? e.name : String(e)));
+    finish[0]("FIRST_DONE");
+    await new Promise(r => setTimeout(r, 0));
+    controller.abort();
+    const outcome = await Promise.race([call, new Promise(r => setTimeout(() => r("timed-out"), 100))]);
+
+    expect(outcome).toBe("AbortError");
+    const list = textOf(await tools.get("get_subagent_result").execute("tc3", {}, undefined, undefined, ctx()));
+    expect(list.split("\n").find(l => l.includes(first))).toContain("result not read yet");
+    expect(list.split("\n").find(l => l.includes(second))).toContain("running");
+    finish[1]("SECOND_DONE");
+  });
+
+  it("stops waiting for all listed agents at timeout_ms", async () => {
+    const finish = controlledRuns();
+    const { pi, tools } = makePi();
+    subagentsExtension(pi);
+    const first = await spawnBackground(tools, "first");
+    const second = await spawnBackground(tools, "second");
+    finish[0]("FIRST_DONE");
+
+    const out = textOf(await tools.get("get_subagent_result").execute(
+      "tc2", { agent_id: [first, second], wait: "all", timeout_ms: 20 }, undefined, undefined, ctx(),
+    ));
+
+    expect(out).toContain("FIRST_DONE");
+    expect(out).toContain("the wait timed out");
+    finish[1]("SECOND_DONE");
+  });
+
   it("names the time limit for a run that max_minutes aborted", async () => {
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "half done",
