@@ -279,40 +279,21 @@ describe("toolDescriptionMode", () => {
     }
   });
 
+  it("explains how to wait for results without prescribing when to delegate", () => {
+    const tools = setup();
+    const agent = tools.get("Agent").promptGuidelines.join("\n");
+    expect(agent).not.toMatch(/use agent with specialized agents|for broad codebase exploration/i);
+    expect(agent).toMatch(/preview.*get_subagent_result/);
+    const result = tools.get("get_subagent_result");
+    expect(result.promptSnippet).toMatch(/wait for any or all/i);
+    expect(result.promptGuidelines.join("\n")).toMatch(/get_subagent_result.*wait: true.*"any".*"all"/);
+  });
+
   // README:87 promises that disabling scheduling "removes `schedule` from the
   // `Agent` tool spec (no LLM-context cost)". Only the {{scheduleGuideline}}
   // TEXT expansion was tested — nothing asserted the schema itself, so the
   // parameter could keep costing tokens (and stay callable) while the prose
   // claimed otherwise.
-  // #330: the exploration guideline named Explore even when it could not be
-  // spawned. Claude Code adds its version of the line only when Explore is
-  // available (`suggestsExploreAgent`), so the example follows availability.
-  describe("the exploration guideline names Explore only when it can be spawned", () => {
-    const exploreLine = (tools: Map<string, any>) =>
-      (tools.get("Agent").promptGuidelines as string[]).find((g) => g.startsWith("For broad codebase exploration"));
-
-    it("suggests Explore by default", () => {
-      expect(exploreLine(setup())).toContain("Explore");
-    });
-
-    it("drops the example when the built-in agents are disabled", () => {
-      const line = exploreLine(setup({ disableDefaultAgents: true }));
-      expect(line).toBeDefined();
-      expect(line).not.toContain("Explore");
-    });
-
-    it("drops the example when an agent file disables Explore", () => {
-      const line = exploreLine(
-        setup(undefined, () => {
-          mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
-          writeFileSync(join(tmpDir, ".pi", "agents", "Explore.md"), "---\ndescription: off\nenabled: false\n---\nbody");
-        }),
-      );
-      expect(line).toBeDefined();
-      expect(line).not.toContain("Explore");
-    });
-  });
-
   describe("schedulingEnabled gates the schedule parameter", () => {
     const props = (tools: Map<string, any>) =>
       Object.keys(tools.get("Agent").parameters?.properties ?? {});

@@ -1788,11 +1788,7 @@ Terse command-style prompts produce shallow, generic work.
     description: agentToolDescription,
     promptSnippet: "Launch autonomous sub-agents for complex multi-step tasks",
     promptGuidelines: [
-      "Use Agent with specialized agents when the task matches an agent type's description. Subagents are valuable for parallelizing independent queries or for protecting the main context window from excessive results, but should not be used excessively when not needed. Importantly, avoid duplicating work that subagents are already doing — if you delegate research to a subagent, do not also perform the same searches yourself.",
-      // Names Explore only when it can be spawned, as Claude Code does (#330).
-      // Read at registration, like the type list in the description.
-      `For broad codebase exploration or research, spawn Agent with an appropriate subagent_type${getAvailableTypes().includes("Explore") ? " (e.g. Explore)" : ""}. Otherwise use direct tools (read, grep, find) when the target is already known.`,
-      "When an agent runs in the background, you will be notified on completion — do not poll or sleep waiting for it. Continue with other work instead.",
+      "Agent sends a preview when a background agent finishes. Continue with independent work. Use get_subagent_result when you need the full result.",
       "Trust but verify: an agent's summary describes intent, not outcome. When an agent writes or edits code, check the actual changes before reporting work as done.",
     ],
     parameters: Type.Object({
@@ -3274,7 +3270,10 @@ Terse command-style prompts produce shallow, generic work.
       "Check status and retrieve a background agent's full result — its completion notification carries only a preview. " +
       "Use the agent ID returned by Agent, or a list of IDs to check several agents in one call. " +
       "Omit agent_id to list every agent in this session with its ID, status and usage.",
-    promptSnippet: "Check status and retrieve results from a background agent, or list all agents",
+    promptSnippet: "List agents, retrieve results, or wait for any or all agents",
+    promptGuidelines: [
+      'When blocked on agent results, use get_subagent_result with wait: true instead of sleeping or polling. For several agents, pass their IDs with wait: "any" for the next unread result or wait: "all" for all results.',
+    ],
     parameters: Type.Object({
       agent_id: Type.Optional(
         Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })], {
@@ -3362,7 +3361,7 @@ Terse command-style prompts produce shallow, generic work.
     description:
       "Stop a running or queued agent now. Its current model call is cancelled and its running tool is sent an abort, and the result returns what it produced so far. " +
       "Use it when an agent works on the wrong thing, is stuck, or is no longer needed. To change its direction instead, use steer_subagent.",
-    promptSnippet: "Stop a running agent immediately and get its partial output",
+    promptSnippet: "Stop a running or queued agent and retrieve its partial result",
     parameters: Type.Object({
       agent_id: Type.String({
         description: "The agent ID to stop. The agent's handle also works — its `name` if you gave it one, otherwise its type (`explore`, `explore-2`).",
