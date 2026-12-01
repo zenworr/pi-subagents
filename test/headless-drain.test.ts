@@ -61,7 +61,8 @@ describe("headless drain at agent_before_settle", () => {
   }
 
   it.each(["tui", "rpc"])("does not wait in %s mode, where the session stays open", async (mode) => {
-    const { settle } = await boot(mode);
+    const { booted, settle } = await boot(mode);
+    expect(booted.lifecycle.get("cache_warming_decision")()).toBeUndefined();
 
     // The workflow is still running; an interactive parent must settle anyway.
     await expect(settle()).resolves.toBeUndefined();
@@ -93,6 +94,7 @@ describe("headless drain at agent_before_settle", () => {
 
   it("stops the work after headlessWaitMinutes, reports it on stderr, and settles without a turn", async () => {
     const { booted, settle } = await boot("print", { headlessWaitMinutes: 1 });
+    expect(booted.lifecycle.get("cache_warming_decision")()).toEqual({ action: "warm" });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 

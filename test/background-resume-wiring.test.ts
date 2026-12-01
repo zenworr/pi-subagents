@@ -272,7 +272,10 @@ describe("Agent tool — background resume wiring", () => {
     const ctx = makeCtx(cwd);
     const id = await spawnSettled(tools, ctx);
 
-    vi.mocked(resumeAgent).mockResolvedValue({ text: "inline answer" } as any);
+    vi.mocked(resumeAgent).mockImplementation(async () => {
+      expect(lifecycle.get("cache_warming_decision")()).toBeUndefined();
+      return { text: "inline answer", aborted: false, steered: false };
+    });
     const res = await tools.get("Agent").execute(
       "resume-call",
       { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: false },

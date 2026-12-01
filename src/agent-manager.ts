@@ -1396,6 +1396,7 @@ export class AgentManager {
     if (record.status === "running" || record.status === "queued") return undefined;
 
     // Foreground resume: run inline and return the settled record.
+    record.isBackground = false;
     record.status = "running";
     record.startedAt = Date.now();
     record.completedAt = undefined;

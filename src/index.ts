@@ -1531,7 +1531,7 @@ export default function (pi: ExtensionAPI) {
   let sessionEnded = false;
   const isHeadless = (ctx: ExtensionContext) => ctx.mode === "print" || ctx.mode === "json";
   const hasBackgroundWork = () => manager.hasRunning() || workflowRuns.size > 0;
-  const allBackgroundWorkSettled = () => Promise.allSettled([manager.waitForAll(), ...workflowRuns]);
+  const allBackgroundWorkSettled = () => Promise.allSettled([manager.waitForAll(), ...workflowRuns.keys()]);
   function describeBackgroundWork(): string {
     const agents = manager.listAgents()
       .filter(r => isTopLevelAgent(r) && (r.status === "running" || r.status === "queued")).length;
@@ -1540,6 +1540,12 @@ export default function (pi: ExtensionAPI) {
       workflowRuns.size > 0 ? `${workflowRuns.size} workflow${workflowRuns.size === 1 ? "" : "s"}` : "",
     ].filter(Boolean).join(", ");
   }
+
+  pi.on("cache_warming_decision", () => {
+    if (!sessionEnded && ([...workflowRuns.values()].includes(true) || manager.listAgents().some(r =>
+      r.isBackground && isTopLevelAgent(r) && !r.resultConsumed && (r.status === "running" || r.status === "queued"),
+    ))) return { action: "warm" };
+  });
 
   pi.on("agent_start", () => { runStarted = true; });
 
@@ -2685,9 +2691,9 @@ Terse command-style prompts produce shallow, generic work.
    * runs for their cards, and between stages a run has no agent in the
    * manager, so neither can say whether a run is still going.
    */
-  const workflowRuns = new Set<Promise<void>>();
-  function trackWorkflowRun(run: Promise<void>): void {
-    workflowRuns.add(run);
+  const workflowRuns = new Map<Promise<void>, boolean>();
+  function trackWorkflowRun(run: Promise<void>, wakesParent: boolean): void {
+    workflowRuns.set(run, wakesParent);
     // `.catch` backstop: runWorkflowTask and notifyWorkflowFinished are both
     // non-throwing by contract, but this guarantees a detached run can never
     // surface as an unhandled rejection even if a future throw slips in.
@@ -2984,7 +2990,7 @@ Terse command-style prompts produce shallow, generic work.
 
       // Background, like Claude Code: the id comes back now and the run keeps
       // going without the tool call.
-      trackWorkflowRun(runWorkflowTask(ctx, task).then(() => notifyWorkflowFinished(task)));
+      trackWorkflowRun(runWorkflowTask(ctx, task).then(() => notifyWorkflowFinished(task)), true);
 
       return {
         content: [{
@@ -3184,7 +3190,7 @@ Terse command-style prompts produce shallow, generic work.
           );
         } catch { /* stale pi */ }
       }
-    }));
+    }), isHeadless(ctx));
   }
 
   // ---- get_subagent_result tool ----

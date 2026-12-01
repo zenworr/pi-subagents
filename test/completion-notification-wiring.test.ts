@@ -144,12 +144,16 @@ describe("background completion notification wiring", () => {
     subagentsExtension(pi);
     const agentTool = tools.get("Agent")!;
 
+    const warming = handlers.get("cache_warming_decision")!;
+    expect(warming()).toBeUndefined();
     await Promise.all([
       spawnBackground(agentTool, "batch-call-1", "first batched child"),
       spawnBackground(agentTool, "batch-call-2", "second batched child"),
     ]);
+    expect(warming()).toEqual({ action: "warm" });
     settleRuns();
     await vi.advanceTimersByTimeAsync(200); // result-consumption hold
+    expect(warming()).toBeUndefined();
 
     expect(pi.sendMessage).toHaveBeenCalledTimes(1);
     expect(pi.sendMessage).toHaveBeenCalledWith(
