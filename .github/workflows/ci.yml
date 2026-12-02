@@ -16,6 +16,11 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check that the shipped JavaScript matches the source
+        run: |
+          npm run build
+          git add -N -- dist/
+          git diff --exit-code HEAD -- dist/
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test

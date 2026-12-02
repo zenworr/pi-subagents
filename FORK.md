@@ -10,6 +10,8 @@ pi install git:github.com/zenworr/pi-subagents@pi-package
 
 The npm package `@tintinweb/pi-subagents` is upstream, not this fork.
 
+Pi loads `dist/index.js` on startup and reload. The Git package includes the JavaScript, so installation does not need TypeScript. After changing `src/`, run `npm ci` and `npm run build` and commit the changed JavaScript with the source. CI checks the files against a clean build. The upstream sync rebuilds them before testing and pushing.
+
 ## Added
 
 - **`stop_subagent`.** The model stops a running or queued agent that it started and gets the partial output back as a read result. Nested agents get an ownership-scoped copy. The status note says that the caller stopped the agent, not the user.

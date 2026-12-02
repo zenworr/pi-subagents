@@ -41,6 +41,12 @@ jobs:
           cache: npm
       - if: steps.merge.outputs.merged == 'true'
         run: npm ci
+      - name: Rebuild the Git package
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          npm run build
+          git add -- dist/
+          git diff --cached --quiet || git commit -m "build: refresh compiled extension"
       - if: steps.merge.outputs.merged == 'true'
         run: npm run check
       # A bot push does not trigger ci.yml, so its current-Pi job runs here.

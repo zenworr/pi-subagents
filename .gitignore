@@ -1,8 +1,8 @@
 # Dependencies
 node_modules/
 
-# Build outputs
-dist/
+# The Git package ships compiled JS, not TypeScript declarations.
+dist/**/*.d.ts
 build/
 *.tsbuildinfo
 plan/
