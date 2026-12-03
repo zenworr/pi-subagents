@@ -14,6 +14,8 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 
 ## Added
 
+- The conversation viewer reuses completed rows. It shows an unfinished code fence as plain text and highlights it after the closing fence. The widget uses recent provider usage when it can determine the exact context percentage from the session tail.
+
 - **`stop_subagent`.** The model stops a running or queued agent that it started and gets the partial output back as a read result. Nested agents get an ownership-scoped copy. The status note says that the caller stopped the agent, not the user.
 - **`get_subagent_result` without `agent_id` lists every agent.** Each line has the id, handle, type, status, description, duration, tool uses and tokens, and says if a finished result is unread.
 - **`get_subagent_result` takes a list of agents.** `agent_id` accepts a list of ids or handles. `wait: "all"` (or `true`) waits until every listed agent has finished, and `wait: "any"` waits until one has a result not read yet.

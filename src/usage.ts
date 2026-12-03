@@ -1,4 +1,5 @@
 /** usage.ts — Token usage: shapes, accumulator operators, session-stats readers. */
+import { calculateContextTokens, estimateTokens, type SessionEntry } from "@earendil-works/pi-coding-agent";
 
 /**
  * Lifetime usage components, accumulated via `message_end` events. Survives
@@ -135,13 +136,37 @@ export type SessionStatsLike = {
 };
 export type SessionLike = {
   getSessionStats(): SessionStatsLike;
-  sessionManager?: { getLeafId(): string | null };
+  getContextUsage?(): { percent: number | null; contextWindow: number } | undefined;
+  sessionManager?: { getLeafId(): string | null; getLeafEntry?(): SessionEntry | undefined; getEntry?(id: string): SessionEntry | undefined };
   model?: unknown;
 };
+
+// Only an unedited tail after a valid provider response has a cheap, exact token count.
+function recentTokens(manager: SessionLike["sessionManager"]): number | undefined {
+  let entry = manager?.getLeafEntry?.();
+  let trailing = 0;
+  for (let i = 0; entry && i < 16; i++) {
+    if (entry.type === "message") {
+      const m = entry.message;
+      if (m.role === "assistant") {
+        if (!m.usage || m.stopReason === "aborted" || m.stopReason === "error") return undefined;
+        const tokens = calculateContextTokens(m.usage);
+        return tokens > 0 ? tokens + trailing : undefined;
+      }
+      if ((m.role !== "toolResult" && m.role !== "user") || m.content == null) return undefined;
+      trailing += estimateTokens(m);
+    } else if (entry.type !== "custom" && entry.type !== "session_info" && entry.type !== "label" && entry.type !== "thinking_level_change" && entry.type !== "usage") {
+      return undefined;
+    }
+    entry = entry.parentId ? manager?.getEntry?.(entry.parentId) : undefined;
+  }
+  return undefined;
+}
 
 const contextPercentCache = new WeakMap<SessionLike, {
   leafId: string | null;
   model: unknown;
+  window?: number;
   percent: number | null;
 }>();
 
@@ -176,8 +201,20 @@ export function getSessionContextPercent(session: SessionLike | undefined): numb
     const leafId = session.sessionManager?.getLeafId();
     const cached = contextPercentCache.get(session);
     if (cached && cached.leafId === leafId && cached.model === session.model) return cached.percent;
-    const percent = session.getSessionStats().contextUsage?.percent ?? null;
-    if (leafId !== undefined) contextPercentCache.set(session, { leafId, model: session.model, percent });
+    const virtual = (session.model as { api?: string } | undefined)?.api === "pi-virtual";
+    let window = !virtual && cached?.model === session.model ? cached?.window : undefined;
+    const tokens = window ? recentTokens(session.sessionManager) : undefined;
+    let percent: number | null;
+    if (window && tokens !== undefined) {
+      percent = 100 * (tokens / window);
+    } else if (session.getContextUsage) {
+      const usage = session.getContextUsage();
+      window = usage?.contextWindow;
+      percent = usage?.percent ?? null;
+    } else {
+      percent = session.getSessionStats().contextUsage?.percent ?? null;
+    }
+    if (leafId !== undefined) contextPercentCache.set(session, { leafId, model: session.model, percent, window });
     return percent;
   } catch { return null; }
 }

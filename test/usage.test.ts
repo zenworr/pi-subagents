@@ -39,6 +39,30 @@ describe("usage", () => {
       expect(getSessionContextPercent(session)).toBeNull();
     });
 
+    it("reuses the physical window for an unedited tail, never for a virtual route", () => {
+      let leaf = "a", calls = 0, window = 1000;
+      const session = {
+        model: { api: "physical" },
+        sessionManager: {
+          getLeafId: () => leaf,
+          getLeafEntry: () => ({ type: "message", message: { role: "assistant", usage: { totalTokens: 700 } } } as any),
+        },
+        getContextUsage: () => { calls++; return { contextWindow: window, percent: 22000 / window }; },
+        getSessionStats: () => { throw new Error("Unnecessary transcript scan"); },
+      };
+      expect(getSessionContextPercent(session)).toBe(22);
+      leaf = "b";
+      expect(getSessionContextPercent(session)).toBe(70);
+      expect(calls).toBe(1);
+      session.model = { api: "pi-virtual" };
+      leaf = "c";
+      expect(getSessionContextPercent(session)).toBe(22);
+      leaf = "d";
+      window = 2000;
+      expect(getSessionContextPercent(session)).toBe(11);
+      expect(calls).toBe(3);
+    });
+
     it("returns the upstream percent when available", () => {
       const session = {
         getSessionStats: () => ({

@@ -136,6 +136,32 @@ describe("ConversationViewer tool blocks", () => {
     expect(v.render(120).map(stripTerminalSequences).join("\n")).toContain("file-a");
   });
 
+  it("removes stale tool rows when history changes under the same call ID", () => {
+    const call = (command: string) => ({ role: "assistant", content: [callPart("c1", "bash", { command })] });
+    const result = resultMessage("c1", "bash", "original result");
+    const messages = [call("first command"), result];
+    const v = viewerFor(messages);
+    const visible = () => v.render(120).map(stripTerminalSequences).join("\n");
+    expect(visible()).toContain("original result");
+    result.content[0].text = "edited result";
+    expect(visible()).toContain("edited result");
+    expect(visible()).not.toContain("original result");
+    messages.splice(0, 2, call("replacement command"));
+    expect(visible()).toContain("replacement command");
+    expect(visible()).not.toMatch(/first command|edited result|original result/);
+  });
+
+  it("rebuilds tool renderers on theme invalidation", () => {
+    let label = "old theme";
+    const v = viewerFor([{ role: "assistant", content: [callPart("x", "custom", {})] }], {
+      custom: { renderCall: () => new Text(label, 0, 0) },
+    });
+    expect(v.render(120).join("\n")).toContain("old theme");
+    label = "new theme";
+    v.invalidate();
+    expect(v.render(120).join("\n")).toContain("new theme");
+  });
+
   it("renders a tool pi has no renderer for through the generic fallback", () => {
     const out = rows([
       { role: "assistant", content: [callPart("c1", "mcp__demo__lookup", { query: "needle" })] },

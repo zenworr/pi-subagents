@@ -176,13 +176,16 @@ export class ConversationViewer {
     scrollView;
     unsubscribe;
     lastInnerW = 0;
+    transcriptKeys = [];
+    transcriptRows;
+    liveMarkdownKey = {};
+    liveRows;
     closed = false;
     /** Two-press confirm guard for the stop key, so a stray key can't kill the agent. */
     stopArmed = false;
     keys;
     /** Steering composer — present while the user is typing a message to the agent. */
     composer;
-    /** Resolved once: pi's Markdown theme is fixed for the life of the process. */
     markdownTheme;
     /** Set by the `m` key. Wins over the setting so `m` works without a persist hook. */
     markdownModeOverride;
@@ -712,7 +715,16 @@ export class ConversationViewer {
         this.composer = input;
         this.tui.requestRender();
     }
-    invalidate() { this.blockCache = new WeakMap(); }
+    invalidate() {
+        this.blockCache = new WeakMap();
+        this.transcriptRows = undefined;
+        this.transcriptKeys.length = 0;
+        this.toolBlocks.clear();
+        this.markdownTheme = resolveMarkdownTheme(this.theme);
+        this.markdownCache = new WeakMap();
+        this.liveRows = undefined;
+        this.liveMarkdownKey = {};
+    }
     dispose() {
         this.closed = true;
         this.scrollView.setScrollbar("hidden"); // clears Pi's auto-hide timer
@@ -750,11 +762,114 @@ export class ConversationViewer {
             return [];
         const th = this.theme;
         const messages = this.session.messages;
-        const lines = [];
-        if (messages.length === 0) {
-            lines.push(th.fg("dim", "(waiting for first message...)"));
-            return lines;
+        if (messages.length === 0)
+            return [th.fg("dim", "(waiting for first message...)")];
+        // Finished rows are reused across spinner, scroll and streaming-tail redraws.
+        // Compare text by value: a session may edit a message or its content in place.
+        let i = 0;
+        let changed = false;
+        let rewritten = false;
+        const previousLength = this.transcriptKeys.length;
+        const key = (v) => {
+            if (i >= previousLength || this.transcriptKeys[i] !== v) {
+                changed = true;
+                if (i < previousLength)
+                    rewritten = true;
+                this.transcriptKeys[i] = v;
+            }
+            i++;
+        };
+        const mode = this.markdownMode();
+        key(width);
+        key(mode);
+        key(this.toolsExpanded);
+        for (const msg of messages) {
+            key(msg);
+            key(msg.role);
+            if (msg.role === "assistant") {
+                key(msg.stopReason);
+                key(msg.errorMessage);
+            }
+            if (msg.role === "toolResult") {
+                key(msg.toolCallId);
+                key(msg.details);
+                key(msg.isError);
+                key(msg.durationMs);
+            }
+            if (msg.role === "bashExecution")
+                key(msg.command);
+            if ("content" in msg && Array.isArray(msg.content)) {
+                for (const part of msg.content) {
+                    if (part.type === "text")
+                        key(part.text);
+                    else if (part.type === "toolCall") {
+                        key(part);
+                        key(part.id);
+                        key(part.name);
+                        key(part.arguments);
+                    }
+                }
+            }
+            else if ("content" in msg)
+                key(msg.content);
+            if ("output" in msg)
+                key(msg.output);
+            key(null);
         }
+        if (i < previousLength) {
+            changed = rewritten = true;
+            this.transcriptKeys.length = i;
+        }
+        // A rewritten call may reuse an ID, and a removed result may already be folded into it.
+        if (rewritten) {
+            this.toolBlocks.clear();
+            this.blockCache = new WeakMap();
+        }
+        if (changed || !this.transcriptRows)
+            this.transcriptRows = this.buildTranscript(width, mode, messages);
+        const settled = this.transcriptRows;
+        const streaming = this.session.agent?.state?.streamingMessage;
+        const reply = streaming?.role === "assistant"
+            ? streaming.content.flatMap(c => (c.type === "text" && c.text ? [c.text] : [])).join("\n").trim()
+            : "";
+        if (reply) {
+            if (this.liveRows?.reply !== reply || this.liveRows.width !== width || this.liveRows.mode !== mode) {
+                let open;
+                if (mode !== "off") {
+                    for (const fence of reply.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm)) {
+                        const marker = fence[1], info = fence[2];
+                        if (open) {
+                            if (marker.startsWith(open.marker) && !info.trim())
+                                open = undefined;
+                        }
+                        else if (marker[0] !== "`" || !info.includes("`"))
+                            open = { marker, index: fence.index };
+                    }
+                }
+                let rows;
+                if (mode === "off")
+                    rows = this.rawLines(reply, width, false);
+                else if (open) {
+                    const prefix = reply.slice(0, open.index).trimEnd();
+                    rows = (prefix ? this.markdownLines(this.liveMarkdownKey, prefix, width, false) : [])
+                        .concat(this.rawLines(reply.slice(open.index), width, false));
+                }
+                else
+                    rows = this.markdownLines(this.liveMarkdownKey, reply, width, false);
+                this.liveRows = { reply, width, mode, rows: rows.map(l => visibleWidth(l) > width ? truncateToWidth(l, width) : l) };
+            }
+            return settled.concat(settled.length ? [th.fg("dim", "───")] : [], th.bold("[Assistant]"), this.liveRows.rows);
+        }
+        this.liveRows = undefined;
+        if (this.record.status === "running" && this.activity) {
+            const act = describeActivity(this.activity.activeTools, this.activity.responseText);
+            return settled.concat("", truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
+        }
+        return settled;
+    }
+    buildTranscript(width, mode, messages) {
+        const th = this.theme;
+        const lines = [];
         // A result is folded into the block of the call it answers, so every call
         // has to find its result before the loop reaches it.
         const results = new Map();
@@ -767,7 +882,6 @@ export class ConversationViewer {
         // character-by-character path for any line carrying an escape sequence, and
         // a tool block's rows are already rendered at this width by its component.
         const clamp = (l) => (visibleWidth(l) > width ? truncateToWidth(l, width) : l);
-        const mode = this.markdownMode();
         let needsSeparator = false;
         for (const msg of messages) {
             // What the message's rows are built from. Its text by value: a message
@@ -881,27 +995,6 @@ export class ConversationViewer {
             for (const row of rows)
                 lines.push(row);
             needsSeparator = true;
-        }
-        // pi keeps the reply that is being written outside `messages` until it
-        // ends. Its text only: a tool call's arguments are still partial.
-        const streaming = this.session.agent?.state?.streamingMessage;
-        const reply = streaming?.role === "assistant"
-            ? streaming.content.flatMap(c => (c.type === "text" && c.text ? [c.text] : [])).join("\n").trim()
-            : "";
-        if (streaming && reply) {
-            if (needsSeparator)
-                lines.push(th.fg("dim", "───"));
-            lines.push(th.bold("[Assistant]"));
-            for (const row of mode === "off" ? this.rawLines(reply, width, false) : this.markdownLines(streaming, reply, width, false)) {
-                lines.push(clamp(row));
-            }
-        }
-        // Streaming indicator for running agents. Not under a reply that streams
-        // in above: the indicator would only repeat it.
-        if (this.record.status === "running" && this.activity && !reply) {
-            const act = describeActivity(this.activity.activeTools, this.activity.responseText);
-            lines.push("");
-            lines.push(truncateToWidth(th.fg("accent", "▍ ") + th.fg("dim", act), width));
         }
         return lines;
     }

@@ -668,6 +668,33 @@ describe("ConversationViewer", () => {
       expect(strip(viewer.render(80).join("\n"))).toContain("▍");
     });
 
+    it("reuses completed rows, but not after a middle message is edited", () => {
+      const messages = [...assistant("first"), ...assistant("middle"), ...assistant("last")];
+      const viewer = viewerFor(messages);
+      const content = () => Reflect.get(viewer, "buildContentLines").call(viewer, 76);
+      const rows = content();
+      expect(content()).toBe(rows);
+      messages[1].content[0].text = "replacement";
+      expect(strip(content().join("\n"))).toContain("replacement");
+      expect(content()).not.toBe(rows);
+      const afterEdit = content();
+      viewer.invalidate();
+      expect(content()).not.toBe(afterEdit);
+    });
+
+    it("leaves a growing code fence literal until the matching fence closes", () => {
+      const session = mockSession([{ role: "user", content: "show code" }]);
+      const text = { type: "text", text: "````js\nconst a = 1;\n```" };
+      session.agent = { state: { streamingMessage: { role: "assistant", content: [text] } } };
+      const viewer = new ConversationViewer(mockTui(), session, mockRecord(), undefined, ansiTheme(), vi.fn());
+      const initial = markdownRenderCalls;
+      expect(strip(viewer.render(80).join("\n"))).toContain("const a = 1");
+      expect(markdownRenderCalls).toBe(initial);
+      text.text += "\n````";
+      viewer.render(80);
+      expect(markdownRenderCalls).toBeGreaterThan(initial);
+    });
+
     it("re-renders a message whose text is still streaming", () => {
       const messages = assistant("# One");
       const viewer = viewerFor(messages);

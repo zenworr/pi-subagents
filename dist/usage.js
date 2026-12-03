@@ -1,4 +1,5 @@
 /** usage.ts — Token usage: shapes, accumulator operators, session-stats readers. */
+import { calculateContextTokens, estimateTokens } from "@earendil-works/pi-coding-agent";
 /**
  * Sum of lifetime *token* components for DISPLAY, or 0 if undefined.
  * Deliberately excludes `cacheRead` (see above) and `cost` — that is money, not
@@ -80,6 +81,30 @@ export class PendingUsagePool {
         return drained;
     }
 }
+// Only an unedited tail after a valid provider response has a cheap, exact token count.
+function recentTokens(manager) {
+    let entry = manager?.getLeafEntry?.();
+    let trailing = 0;
+    for (let i = 0; entry && i < 16; i++) {
+        if (entry.type === "message") {
+            const m = entry.message;
+            if (m.role === "assistant") {
+                if (!m.usage || m.stopReason === "aborted" || m.stopReason === "error")
+                    return undefined;
+                const tokens = calculateContextTokens(m.usage);
+                return tokens > 0 ? tokens + trailing : undefined;
+            }
+            if ((m.role !== "toolResult" && m.role !== "user") || m.content == null)
+                return undefined;
+            trailing += estimateTokens(m);
+        }
+        else if (entry.type !== "custom" && entry.type !== "session_info" && entry.type !== "label" && entry.type !== "thinking_level_change" && entry.type !== "usage") {
+            return undefined;
+        }
+        entry = entry.parentId ? manager?.getEntry?.(entry.parentId) : undefined;
+    }
+    return undefined;
+}
 const contextPercentCache = new WeakMap();
 /**
  * Session-scoped token count: input + output + cacheWrite as reported by
@@ -117,9 +142,23 @@ export function getSessionContextPercent(session) {
         const cached = contextPercentCache.get(session);
         if (cached && cached.leafId === leafId && cached.model === session.model)
             return cached.percent;
-        const percent = session.getSessionStats().contextUsage?.percent ?? null;
+        const virtual = session.model?.api === "pi-virtual";
+        let window = !virtual && cached?.model === session.model ? cached?.window : undefined;
+        const tokens = window ? recentTokens(session.sessionManager) : undefined;
+        let percent;
+        if (window && tokens !== undefined) {
+            percent = 100 * (tokens / window);
+        }
+        else if (session.getContextUsage) {
+            const usage = session.getContextUsage();
+            window = usage?.contextWindow;
+            percent = usage?.percent ?? null;
+        }
+        else {
+            percent = session.getSessionStats().contextUsage?.percent ?? null;
+        }
         if (leafId !== undefined)
-            contextPercentCache.set(session, { leafId, model: session.model, percent });
+            contextPercentCache.set(session, { leafId, model: session.model, percent, window });
         return percent;
     }
     catch {
