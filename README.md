@@ -1,5 +1,8 @@
 # @tintinweb/pi-subagents
 
+> [!NOTE]
+> **Archived fork.** For subagents in [Bitter Pi](https://github.com/zenworr/bitter-pi), see [Agents](https://github.com/zenworr/bitter-pi/blob/main/docs/agents.md). The [upstream project](https://github.com/tintinweb/pi-subagents) is separate.
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
